@@ -167,7 +167,9 @@ thumbsheet                            # sin argumentos: diálogo para elegir ví
   desaparece a los 3 s. Rojo si hubo un error: se queda hasta que lo cierres (`×` o `Esc`), con el texto
   seleccionable y un botón Copiar para pegar el mensaje donde haga falta. Ámbar, justo encima, el de los
   borrados programados, con su cuenta atrás y Cancelar, y encima de éste el de los cortes en cola, con el
-  progreso y Cancelar.
+  progreso y Cancelar. Ninguno tapa el mosaico: los clics y la rueda pasan a las teselas de debajo, también
+  encima del propio aviso. Sólo sus botones, y el texto del rojo para seleccionarlo, cogen el clic; la rueda
+  mueve el mosaico incluso sobre ellos.
 
 La caché va por segundo, así que las capturas coincidentes entre intervalos se reutilizan: pasar de
 30 s a 1 min no genera nada, y de 30 s a 10 s sólo genera los dos tercios que faltan. Lo ya generado no

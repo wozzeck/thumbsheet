@@ -2714,14 +2714,29 @@ class PreviewLayer(Gtk.Box):
             self.on_seek(scale.get_value())
 
 
+def toast_pass_through(revealer):
+    """Que un aviso no tape el mosaico: la ventana del deslizamiento y la de su contenido dejan pasar clics y rueda a
+    lo que hay debajo; sólo los botones (y el texto seleccionable del rojo), que tienen ventana de entrada propia,
+    siguen cogiendo el ratón. La ventana que pone el Gtk.Overlay alrededor la abre set_overlay_pass_through."""
+    win = revealer.get_window()
+    if win is None:
+        return
+    win.set_pass_through(True)
+    for sub in win.get_children():
+        sub.set_pass_through(True)
+
+
 class Toast(Gtk.Revealer):
     """Aviso superpuesto abajo en el centro. Verde = operación correcta, se oculta a los 3 s. Rojo = error,
-    permanente, con el texto seleccionable y botones Copiar y cerrar."""
+    permanente, con el texto seleccionable y botones Copiar y cerrar. No tapa el mosaico: clics y rueda pasan a lo
+    que hay debajo; sólo los botones y el texto del rojo cogen el clic (ver toast_pass_through)."""
 
     OK_MS = 3000
 
     def __init__(self):
         super(Toast, self).__init__()
+        self.connect("realize", toast_pass_through)
+        self.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)   # la rueda sobre un botón: al mosaico
         self.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
         self.set_transition_duration(180)
         self.set_halign(Gtk.Align.CENTER)
@@ -2798,13 +2813,15 @@ class Toast(Gtk.Revealer):
 class WaitToast(Gtk.Revealer):
     """Aviso abajo, encima del toast de resultado, de los borrados programados por Eliminar («Borrando x en 9 s»), con
     el botón Cancelar, que los anula todos. El texto (con la cuenta atrás) lo pone la ventana. El de los cortes en cola
-    es otro igual, con su propio Cancelar."""
+    es otro igual, con su propio Cancelar. Como el toast, no tapa el mosaico salvo en el botón."""
 
     MARGIN = 84   # por encima del toast de resultado, que puede salir a la vez («Eliminado: …»)
     STEP = 56     # alto de un aviso más su separación: el de cortes se apila encima del de borrados
 
     def __init__(self, on_cancel, tooltip="No borrar: los vídeos vuelven a la lista"):
         super(WaitToast, self).__init__()
+        self.connect("realize", toast_pass_through)
+        self.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
         self.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
         self.set_transition_duration(180)
         self.set_halign(Gtk.Align.CENTER)
@@ -3980,6 +3997,9 @@ class ThumbSheet(Gtk.Window):
         self.overlay.add_overlay(self.wait)
         self.cuts = WaitToast(self._cancel_cuts, "Cancelar el corte en marcha y los que esperan: no se borra ningún original")
         self.overlay.add_overlay(self.cuts)
+        for w in (self.toast, self.wait, self.cuts):
+            self.overlay.set_overlay_pass_through(w, True)   # los avisos no tapan el mosaico (ver toast_pass_through)
+            w.connect("scroll-event", self._toast_scroll)
         self._cut_queue = collections.deque()   # cortes confirmados que esperan su turno (uno cada vez, ver _cut_next)
         self._cuts_logged = None
         self._preview_key = None
@@ -6479,6 +6499,12 @@ class ThumbSheet(Gtk.Window):
         n = self._wheel_steps(event, "sheet")
         if n:
             self.tile_scale.set_value(self.tile_scale.get_value() - n)
+        return True
+
+    def _toast_scroll(self, widget, event):
+        """La rueda sobre lo único de un aviso que coge el ratón (sus botones, el texto del rojo) va a lo que hay debajo,
+        como si el aviso no estuviera: la vista ampliada si está abierta, si no el mosaico (con Ctrl, zoom)."""
+        (self.layer if self.layer.get_visible() else self.scroller).event(event)
         return True
 
     def on_key(self, widget, event):

@@ -94,6 +94,13 @@
   Cerrar con un borrado programado y un corte en marcha: `Ctrl+Q` avisa de las dos cosas, Esc vuelve y el corte
   sigue, Intro cierra (el borrado se hace, el corte se cancela sin restos ni ffmpeg vivos); al reabrir, sólo con
   un corte en marcha, el aviso habla sólo del corte e Intro («Cerrar») lo cancela.
+- `gui_toasts.sh <vídeo A de 2 minutos o más> [out]` — Xvfb propio (`:61`), dos copias de A y una carpeta vacía
+  (aviso rojo «Sin vídeos soportados»), a 2 s y 6 columnas. Los avisos no tapan el mosaico: con el rojo, con rojo y
+  naranja a la vez y ya sin avisos, la rueda mueve el mosaico en toda la franja de abajo, también encima de los
+  avisos y de Cancelar; un clic justo encima del rojo y otro sobre el texto del naranja marcan la tesela de debajo;
+  con la vista ampliada abierta, la rueda sobre el texto del rojo la pasa a la tesela siguiente;
+  los botones siguen respondiendo: Cancelar anula el borrado, Copiar deja el texto en el portapapeles y la `×` cierra
+  el rojo. Con el código anterior la rueda no llegaba en una franja de hasta 165 px y los clics no llegaban.
 - `gui_snap.sh <vídeo A de unos minutos> [out]` — Xvfb propio (`:69`), una copia de A a 10 s. La barra ya no tiene LLC
   y sí el toggle; sin snap la rueda va por píxeles; al activarlo salta a la fila entera más cercana y gana el relleno
   final (menos de una fila); con snap, la rueda y el arrastre de la barra de scroll sólo se paran en filas enteras,

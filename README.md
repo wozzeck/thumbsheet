@@ -270,8 +270,20 @@ GStreamer ≥ 1.22 el plugin `va` lo hace solo.)
   camino lento. La autoprueba de la GPU se hace una vez por tipo de vídeo y sesión.
 - **Caché en disco** en `~/.cache/thumbsheet/<huella>/<segundo>.jpg` (miniaturas de 480 px de lado
   mayor, ~25 KB). Cambiar el intervalo reutiliza las capturas que coincidan (de 30 s a 10 s, un tercio
-  ya está) y volver a abrir el vídeo es instantáneo. La huella es ruta+tamaño+mtime. Junto a las miniaturas,
-  `info.json` guarda el análisis del vídeo (duración, resolución, GOP…).
+  ya está) y volver a abrir el vídeo es instantáneo. Junto a las miniaturas, `info.json` guarda el análisis
+  del vídeo (duración, resolución, GOP…) y su ruta.
+  - **Renombrar o mover un vídeo fuera de la app no pierde su caché.** La huella es `<tamaño+mtime>-<ruta>`.
+    Al abrirlo con su ruta nueva se busca una caché del mismo tamaño y fecha cuyo vídeo ya no esté en la ruta
+    apuntada, y se renombra a la suya: miniaturas, marcas y análisis siguen ahí, sin regenerar ni sondear.
+    Vale también si se renombra o se mueve su carpeta. Una copia con la misma fecha, con el original aún a la
+    vista, tiene su propia caché. Las cachés de versiones anteriores pasan al formato nuevo al abrir su vídeo.
+  - **Cachés huérfanas.** Eliminar un vídeo desde la app borra su caché. Las de vídeos borrados o cambiados
+    fuera de la app las borra una limpieza en segundo plano: un minuto después de arrancar, como mucho una vez
+    al día y con la menor prioridad. Sólo mira las que llevan 30 días sin usarse:
+    - si su vídeo sigue ahí, se queda (nunca se borra la caché de un vídeo que existe);
+    - si ya no está en su carpeta, o en su ruta hay otro fichero, se borra;
+    - si tampoco está su carpeta, por ejemplo un disco desconectado, espera a los 90 días;
+    - las de versiones anteriores, que no apuntan la ruta, esperan 90 días desde la primera limpieza.
 - **Mosaico virtual** (DrawingArea + cairo): sólo se decodifican las miniaturas visibles (más una
   pantalla por delante y por detrás), en un hilo aparte, al tamaño exacto de la tesela (libjpeg
   escala por DCT, es casi gratis) y con una caché LRU acotada (64 MB por defecto). Mover el slider

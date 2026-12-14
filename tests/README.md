@@ -28,6 +28,15 @@
   imposibles o con un campo de menos se ignora, se vuelve a sondear y se reescribe; si cambia la fecha del fichero, la
   caché es otra; `ensure_info` dice si esa llamada hizo el trabajo. Y el recuento de caché de los iconos del panel
   (`_doc_coverage`): capturas del plan hechas o marcadas, sin contar las de otros intervalos.
+- `test_cache_rename.py <vídeo>` — sin ventana, unos segundos: la caché no depende del nombre del vídeo. Renombrado,
+  movido a otra carpeta o con su carpeta renombrada fuera de la app, al abrirlo con la ruta nueva recupera su caché
+  (miniaturas, selección, análisis) sin lanzar ffprobe, en otra sesión o en la misma; una copia con la misma fecha y
+  el original a la vista tiene la suya; la de una versión anterior pasa al formato nuevo; Full (`CacheDirs.move`) la
+  renombra con el vídeo. Y la limpieza de huérfanas (`CacheDirs.collect`): sólo mira las de 30 días sin usarse; borra
+  las de vídeos que ya no están en su carpeta o cambiaron; espera a 90 días si tampoco está la carpeta, si no hay
+  ruta apuntada o si es de una versión anterior (contados desde la primera limpieza); no toca las de vídeos que siguen
+  ahí (las marca) ni lo que no es suyo; recoge restos de una limpieza a medias; corre como mucho una vez al día; y
+  no tira una caché recién adoptada.
 - `test_cut_cancel.py <vídeo>` — sin ventana, unos segundos: Cancelar un corte no espera a nadie. `run_cancellable`
   devuelve la salida normal y, con el aviso de cancelar o al pasar el tope, mata el proceso y vuelve al momento;
   `keyframes_near` y `expand_to_keyframes` con el aviso dado vuelven sin resultado sin lanzar nada. Y un Cancelar
@@ -106,6 +115,10 @@
   final (menos de una fila); con snap, la rueda y el arrastre de la barra de scroll sólo se paran en filas enteras,
   al final se ve la última fila y la rejilla sigue alineada, y Ctrl+rueda recentra en una parada de la rejilla nueva;
   el toggle se guarda y al desactivarlo la rueda vuelve a ir por píxeles.
+- `gui_rename.sh <vídeo A corto> [out]` — Xvfb propio (`:60`). Renombrar un vídeo fuera de la app: se genera una
+  copia de A con una tesela marcada y se cierra; renombrada con `mv` y abierta con el nombre nuevo, adopta su caché
+  (todo en caché, 0 por hacer), sigue la marca y queda una sola carpeta de caché, que apunta la ruta nueva; Eliminar
+  el renombrado no deja ninguna caché huérfana. Con el código anterior fallan 5 comprobaciones.
 - `gui_full.sh <vídeo A corto> [out]` — Xvfb propio (`:71`). Botón Full con dos copias de A: Esc en el diálogo no
   toca nada; Intro renombra a `-cortado.<ext>` sin cambiar el contenido (md5), quita el vídeo de la lista, pasa al
   siguiente, toast verde, mueve la caché a la clave del nombre nuevo y al reabrir el renombrado no regenera.

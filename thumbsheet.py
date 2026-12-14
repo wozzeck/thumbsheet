@@ -323,9 +323,214 @@ FULL_DEC = ["-threads", "1", "-skip_frame", "noref"]   # fotograma a resolución
 
 
 # ----------------------------------------------------------------------------------------------
-# sondeo del vídeo
+# carpetas de la caché
 # ----------------------------------------------------------------------------------------------
 INFO_FILE = "info.json"   # el sondeo, guardado en la caché del vídeo: uno ya visto en otra sesión no repite ffprobe
+CACHE_DAYS_GONE = 30      # días sin usarse para tirar la caché de un vídeo que ya no está en su carpeta (o cambió)
+CACHE_DAYS_AWAY = 90      # ídem si tampoco está su carpeta (¿disco desconectado?) o la caché es de una versión anterior
+CACHE_GC_FILE = "limpieza.json"   # en CACHE_ROOT: desde cuándo hay limpieza y cuándo fue la última
+_CACHE_NEW = re.compile(r"^([0-9a-f]{16})-[0-9a-f]{8}$")
+_CACHE_OLD = re.compile(r"^[0-9a-f]{16}$")   # versiones anteriores: ruta, tamaño y fecha en la misma huella
+
+
+def content_key(size, mtime_ns):
+    """Huella del contenido de un vídeo: tamaño y fecha, que un renombrado o un movimiento no cambian."""
+    return hashlib.sha1(("%d|%d|%d" % (size, mtime_ns, THUMB_MAX)).encode("utf-8")).hexdigest()[:16]
+
+
+def cache_name(path, size, mtime_ns):
+    """Nombre de la carpeta de caché: «<contenido>-<ruta>». La ruta separa las copias (mismo tamaño y fecha, las dos
+    a la vista): cada una tiene su caché y su selección."""
+    return "%s-%s" % (content_key(size, mtime_ns), hashlib.sha1(str(path).encode("utf-8")).hexdigest()[:8])
+
+
+def recorded_source(d):
+    """Ruta del vídeo apuntada en el info.json de la caché `d` (None si no hay o es de una versión anterior)."""
+    try:
+        p = json.loads((pathlib.Path(d) / INFO_FILE).read_text(encoding="utf-8")).get("path")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return p if isinstance(p, str) and p else None
+
+
+def source_state(rec, content):
+    """Qué fue del vídeo de una caché, con la ruta apuntada `rec` y la huella `content`: "alive" (sigue ahí, igual),
+    "gone" (no está pero su carpeta sí, o ahí hay otro fichero), "away" (tampoco está su carpeta: renombrada, borrada
+    o en un disco desconectado) o "unknown" (sin ruta apuntada, o no se puede mirar)."""
+    if not rec:
+        return "unknown"
+    try:
+        st = os.stat(rec)
+    except FileNotFoundError:
+        return "gone" if os.path.isdir(os.path.dirname(rec)) else "away"
+    except OSError:
+        return "unknown"
+    return "alive" if content_key(st.st_size, st.st_mtime_ns) == content else "gone"
+
+
+def write_info(d, data):
+    """Escribe el info.json de la caché `d` (temporal oculto + rename: nunca queda uno a medias)."""
+    tmp = pathlib.Path(d) / (".%s.tmp" % INFO_FILE)
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(str(tmp), str(pathlib.Path(d) / INFO_FILE))
+
+
+class CacheDirs(object):
+    """Una carpeta de caché por vídeo (ver cache_name), con su ruta apuntada en info.json. Un vídeo renombrado o
+    movido fuera de la app conserva tamaño y fecha: al abrirlo con su nombre nuevo se busca una caché del mismo
+    contenido cuyo vídeo ya no esté en su ruta y se renombra a la suya (la «adopta»), así no se regenera nada. Las
+    cachés de versiones anteriores (huella con la ruta dentro) pasan al formato nuevo al abrir su vídeo.
+    Huérfanas: las borra `collect`, en segundo plano. El índice por contenido sale de un listdir al primer fallo y se
+    mantiene con lo que hace esta app. Todo bajo el mismo cerrojo, también el borrado: nunca se tira una caché que se
+    está adoptando o que se acaba de abrir."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self._root = None
+        self._index = None           # huella de contenido → nombres de carpeta
+
+    def _names(self, content):
+        if self._index is None or self._root != CACHE_ROOT:
+            self._root, self._index = CACHE_ROOT, {}
+            try:
+                names = os.listdir(str(CACHE_ROOT))
+            except OSError:
+                names = []
+            for n in names:
+                m = _CACHE_NEW.match(n)
+                if m:
+                    self._index.setdefault(m.group(1), set()).add(n)
+        return self._index.setdefault(content, set())
+
+    @staticmethod
+    def _stamp(d):
+        """Marca de último uso (la fecha de la carpeta): la limpieza sólo mira las que llevan tiempo sin usarse."""
+        try:
+            os.utime(str(d))
+        except OSError:
+            pass
+
+    def locate(self, path, size, mtime_ns):
+        """Carpeta de caché del vídeo `path` (puede no existir todavía: la crea quien la vaya a usar). La suya si ya
+        existe; si no, la de una versión anterior para esa ruta, o una del mismo contenido cuyo vídeo ya no esté en su
+        ruta apuntada (renombrado, movido, carpeta renombrada), renombradas a la suya."""
+        name = cache_name(path, size, mtime_ns)
+        d = CACHE_ROOT / name
+        with self.lock:
+            if d.is_dir():
+                self._stamp(d)
+                return d
+            content = name[:16]
+            names = self._names(content)
+            old = hashlib.sha1(("%s|%d|%d|%d" % (path, size, mtime_ns, THUMB_MAX)).encode("utf-8")).hexdigest()[:16]
+            found = [(CACHE_ROOT / old, "de una versión anterior")] if (CACHE_ROOT / old).is_dir() else []
+            found += [(CACHE_ROOT / n, "adoptada") for n in sorted(names) if n != name and
+                      source_state(recorded_source(CACHE_ROOT / n), content) in ("gone", "away")]
+            for src, why in found:
+                try:
+                    os.rename(str(src), str(d))
+                except OSError:
+                    continue
+                names.discard(src.name)
+                self._stamp(d)
+                log("caché %s: %s → %s (%s)" % (pathlib.Path(path).name, src.name, name, why))
+                break
+            names.add(name)
+        return d
+
+    def move(self, d, target):
+        """La caché `d` pasa a ser la de `target`, el mismo vídeo con otro nombre (Full). Devuelve la carpeta nueva, o
+        None si ya había una con ese nombre."""
+        target = pathlib.Path(target).resolve()
+        st = target.stat()
+        new = CACHE_ROOT / cache_name(target, st.st_size, st.st_mtime_ns)
+        with self.lock:
+            if new.exists():
+                return None
+            os.rename(str(d), str(new))
+            self._names(new.name[:16]).add(new.name)
+            if _CACHE_NEW.match(d.name):
+                self._names(d.name[:16]).discard(d.name)
+        try:
+            data = json.loads((new / INFO_FILE).read_text(encoding="utf-8"))
+            data["path"] = str(target)
+            write_info(new, data)
+        except (OSError, ValueError, TypeError):
+            pass
+        return new
+
+    def collect(self, now=None, pause=0.2, force=False):
+        """Limpieza de cachés huérfanas, como mucho una vez al día (`force`: ya). Sólo mira las que llevan
+        CACHE_DAYS_GONE días sin usarse; de ésas, las de un vídeo que sigue ahí se quedan (y se marcan, para no
+        volver a mirarlas en otro tanto), las de uno que ya no está en su carpeta o cambió se borran, y las de uno
+        cuya carpeta tampoco está (¿disco desconectado?) o de versiones anteriores (sin ruta apuntada; se cuenta
+        desde la primera limpieza) esperan a CACHE_DAYS_AWAY. Cada borrado, primero un rename (atómico) y luego
+        rmtree, con una pausa entre carpetas para no competir con el disco. Devuelve cuántas ha borrado."""
+        now = time.time() if now is None else now
+        state_file = CACHE_ROOT / CACHE_GC_FILE
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            since, last = float(state["since"]), float(state.get("last", 0))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            since, last = now, 0.0
+        if not force and now - last < 86400:
+            return 0
+        try:
+            CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps({"since": since, "last": now}), encoding="utf-8")
+            names = os.listdir(str(CACHE_ROOT))
+        except OSError:
+            return 0
+        removed = 0
+        for n in names:
+            d = CACHE_ROOT / n
+            if n.startswith(".gc-"):   # de una limpieza que no terminó
+                shutil.rmtree(str(d), ignore_errors=True)
+                continue
+            m, legacy = _CACHE_NEW.match(n), _CACHE_OLD.match(n)
+            if not (m or legacy):
+                continue
+            try:
+                mtime = os.stat(str(d)).st_mtime
+            except OSError:
+                continue
+            days = (now - mtime) / 86400.0
+            if days < CACHE_DAYS_GONE:
+                continue
+            if m:
+                fate = source_state(recorded_source(d), m.group(1))
+                if fate == "alive":
+                    self._stamp(d)
+                    continue
+                limit = CACHE_DAYS_GONE if fate == "gone" else CACHE_DAYS_AWAY
+            else:
+                fate, days, limit = "legacy", min(days, (now - since) / 86400.0), CACHE_DAYS_AWAY
+            if days < limit:
+                continue
+            trash = CACHE_ROOT / (".gc-" + n)
+            with self.lock:
+                try:
+                    if os.stat(str(d)).st_mtime != mtime:   # se acaba de abrir o adoptar
+                        continue
+                    os.rename(str(d), str(trash))
+                except OSError:
+                    continue
+                if m:
+                    self._names(m.group(1)).discard(n)
+            log("caché: fuera %s (%s, %d días sin usarse)" % (n, fate, days))
+            shutil.rmtree(str(trash), ignore_errors=True)
+            removed += 1
+            if pause:
+                time.sleep(pause)
+        return removed
+
+
+CACHE = CacheDirs()
+
+
+# ----------------------------------------------------------------------------------------------
+# sondeo del vídeo
+# ----------------------------------------------------------------------------------------------
 INFO_VERSION = 1
 
 
@@ -336,6 +541,8 @@ class VideoInfo(object):
         self.path = pathlib.Path(path).resolve()
         st = self.path.stat()
         self.size, self.mtime_ns = st.st_size, st.st_mtime_ns
+        self.cache_dir = CACHE.locate(self.path, self.size, self.mtime_ns)   # puede no existir aún
+        self.saved_path = None                # ruta apuntada en info.json: si no es la suya, hay que reescribirlo
         self.duration = 0.0
         self.width = self.height = 0          # dimensiones tal como se ven (ya rotadas)
         self.aspect = 16.0 / 9.0
@@ -352,17 +559,11 @@ class VideoInfo(object):
         self.thumb_w = max(2, int(round(self.width * scale / 2.0)) * 2)
         self.thumb_h = max(2, int(round(self.height * scale / 2.0)) * 2)
 
-    @property
-    def key(self):
-        h = hashlib.sha1()
-        h.update(("%s|%d|%d|%d" % (self.path, self.size, self.mtime_ns, THUMB_MAX)).encode("utf-8"))
-        return h.hexdigest()[:16]
-
     def _load(self):
-        """Sondeo de otra sesión, de info.json en la caché del vídeo. La clave de la caché lleva ruta, tamaño y fecha:
-        si el fichero cambia, la carpeta es otra y se vuelve a sondear. True si los datos valen."""
+        """Sondeo de otra sesión, de info.json en la caché del vídeo. La carpeta de la caché depende del tamaño y la
+        fecha (ver CacheDirs): si el fichero cambia, es otra y se vuelve a sondear. True si los datos valen."""
         try:
-            data = json.loads((CACHE_ROOT / self.key / INFO_FILE).read_text(encoding="utf-8"))
+            data = json.loads((self.cache_dir / INFO_FILE).read_text(encoding="utf-8"))
             if data.get("v") != INFO_VERSION:
                 return False
             vals = dict((k, float(data[k])) for k in ("duration", "aspect", "fps"))
@@ -376,16 +577,17 @@ class VideoInfo(object):
             return False
         for k, v in vals.items():
             setattr(self, k, v)
+        self.saved_path = data.get("path")
         return True
 
     def save(self, cache_dir):
-        """Guarda el sondeo en la caché del vídeo (temporal oculto + rename: nunca queda un info.json a medias)."""
+        """Guarda el sondeo en la caché del vídeo, con la ruta del vídeo (para reconocer la caché si se renombra)."""
         data = dict((k, getattr(self, k)) for k in self.SAVED)
         data["v"] = INFO_VERSION
-        tmp = pathlib.Path(cache_dir) / (".%s.tmp" % INFO_FILE)
+        data["path"] = str(self.path)
         try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(str(tmp), str(pathlib.Path(cache_dir) / INFO_FILE))
+            write_info(cache_dir, data)
+            self.saved_path = data["path"]
         except OSError:
             pass
 
@@ -3664,7 +3866,7 @@ class Document(object):
                 return False
             try:
                 info = VideoInfo(self.path)
-                cache_dir = CACHE_ROOT / info.key
+                cache_dir = info.cache_dir
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 for leftover in cache_dir.glob(".*"):   # tramos/temporales de una ejecución interrumpida
                     if leftover.is_dir():
@@ -3674,7 +3876,7 @@ class Document(object):
                             leftover.unlink()
                         except OSError:
                             pass
-                if not info.from_cache:
+                if not info.from_cache or info.saved_path != str(info.path):   # nuevo, adoptado o de antes
                     info.save(cache_dir)
             except Exception as e:  # noqa: BLE001
                 # OSError/RuntimeError normalmente; cualquier otra cosa (salida rara de ffprobe, caché que no se
@@ -4105,6 +4307,7 @@ class ThumbSheet(Gtk.Window):
         self.add_paths(video_paths)
         self._gst_warm = False
         GLib.timeout_add(2500, self._warm_gst)   # con la ventana ya en marcha, precargar el reproductor aparte
+        GLib.timeout_add_seconds(60, self._cache_gc)   # y, pasado el arranque, la limpieza de cachés huérfanas
         if DEBUG:
             GLib.timeout_add(1500, self._log_geometry)
             self._lag = [time.perf_counter(), 0.0, 0]   # último tic, retraso máximo, tics
@@ -5464,6 +5667,20 @@ class ThumbSheet(Gtk.Window):
             threading.Thread(target=gst_warmup, name="ts-gst", daemon=True).start()
         return False
 
+    @staticmethod
+    def _cache_gc():
+        """Cachés de vídeos que ya no están (ver CacheDirs.collect), en un hilo con la menor prioridad de CPU."""
+        def work():
+            try:
+                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)   # en Linux, sólo este hilo
+            except (OSError, AttributeError):
+                pass
+            n = CACHE.collect()
+            if n:
+                log("caché: %d huérfana%s borrada%s" % (n, "" if n == 1 else "s", "" if n == 1 else "s"))
+        threading.Thread(target=work, name="ts-cache-gc", daemon=True).start()
+        return False
+
     def _ensure_player(self):
         if self.player is not None:
             return self.player
@@ -6299,12 +6516,8 @@ class ThumbSheet(Gtk.Window):
             err = rename_with_retry(doc.path, target, 8.0)
             if err is None and doc.info is not None and doc.cache_dir is not None:
                 try:
-                    st = target.stat()
-                    h = hashlib.sha1()
-                    h.update(("%s|%d|%d|%d" % (target.resolve(), st.st_size, st.st_mtime_ns, THUMB_MAX)).encode("utf-8"))
-                    new_dir = CACHE_ROOT / h.hexdigest()[:16]
-                    if not new_dir.exists():
-                        os.rename(str(doc.cache_dir), str(new_dir))
+                    new_dir = CACHE.move(doc.cache_dir, target)
+                    if new_dir is not None:
                         log("full: caché movida a %s" % new_dir.name)
                 except OSError as e:
                     log("full: no se pudo mover la caché: %s" % e)
